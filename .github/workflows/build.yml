@@ -1,0 +1,82 @@
+name: Build VoicePay APK
+
+on:
+  push:
+    branches: [main, master]
+  workflow_dispatch: {}
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Auto unzip VoicePay.zip
+        run: |
+          set -e
+          mkdir -p _src
+          ZIP=$(find . -maxdepth 2 -iname 'VoicePay*.zip' -not -path './.git/*' | head -n 1)
+          if [ -n "$ZIP" ]; then
+            echo "Unzipping $ZIP"
+            unzip -q -o "$ZIP" -d _src
+          else
+            echo "No zip found, using repo files"
+            cp -r . _src/ || true
+          fi
+          SETTINGS=$(find _src -name 'settings.gradle.kts' -not -path '*/node_modules/*' | head -n 1)
+          if [ -z "$SETTINGS" ]; then echo "settings.gradle.kts not found"; exit 1; fi
+          PROJECT_DIR=$(dirname "$SETTINGS")
+          echo "PROJECT_DIR=$PROJECT_DIR" >> $GITHUB_ENV
+          echo "Project dir: $PROJECT_DIR"
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.9"
+
+      - name: Build debug APK
+        working-directory: ${{ env.PROJECT_DIR }}
+        env:
+          BACKEND_URL: ${{ secrets.BACKEND_URL }}
+          APP_TOKEN: ${{ secrets.APP_TOKEN }}
+        run: gradle assembleDebug --no-daemon --stacktrace
+
+      - name: Build release APK
+        continue-on-error: true
+        working-directory: ${{ env.PROJECT_DIR }}
+        env:
+          BACKEND_URL: ${{ secrets.BACKEND_URL }}
+          APP_TOKEN: ${{ secrets.APP_TOKEN }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          if [ -n "${{ secrets.KEYSTORE_B64 }}" ]; then
+            echo "${{ secrets.KEYSTORE_B64 }}" | base64 -d > "$RUNNER_TEMP/release.jks"
+            export KEYSTORE_PATH="$RUNNER_TEMP/release.jks"
+          fi
+          gradle assembleRelease --no-daemon --stacktrace
+
+      - name: Collect APKs
+        run: |
+          mkdir -p out
+          cp "$PROJECT_DIR"/app/build/outputs/apk/debug/*.apk out/VoicePay-debug.apk
+          if ls "$PROJECT_DIR"/app/build/outputs/apk/release/*.apk >/dev/null 2>&1; then
+            cp "$PROJECT_DIR"/app/build/outputs/apk/release/*.apk out/VoicePay-release.apk
+          fi
+          ls -la out
+
+      - name: Publish to GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v1.0.${{ github.run_number }}
+          name: VoicePay v1.0.${{ github.run_number }}
+          files: out/*.apk
+          make_latest: true
